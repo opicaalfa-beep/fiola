@@ -276,7 +276,9 @@ def run_agent(agent: AgentSpec, task: str, root: Path, provider: str = "codex", 
               agent_context_token_budget: int | None = None,
               selected_skill_ids: list[str] | None = None,
               stage: str = "implementation",
-              image_paths: list[str | Path] | None = None) -> dict[str, Any]:
+              image_paths: list[str | Path] | None = None,
+              progress_callback: Any | None = None,
+              process_callback: Any | None = None) -> dict[str, Any]:
     if timeout<1 or timeout>3600:raise ValueError("Agent timeout must be between 1 and 3600 seconds")
     root = root.resolve()
     prompt, prompt_metrics = _build_prompt(agent, task, root, context_packet=context_packet,
@@ -293,6 +295,9 @@ def run_agent(agent: AgentSpec, task: str, root: Path, provider: str = "codex", 
                               creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name=="nt" else 0,
                               start_new_session=os.name!="nt")
         process_state="running";events:queue.Queue[tuple[str,str|None]]=queue.Queue()
+        if process_callback:
+            try: process_callback({"pid":proc.pid,"state":"running","command":display_command,"cwd":str(root),"provider":provider,"sandbox":"workspace-write" if writable else "read-only","codex_windows_sandbox":codex_windows_sandbox})
+            except Exception: pass
         def pump(channel,stream):
             try:
                 for chunk in iter(stream.readline,""):events.put((channel,chunk))
@@ -339,6 +344,20 @@ def run_agent(agent: AgentSpec, task: str, root: Path, provider: str = "codex", 
             if chunk is None:ended.add(channel);continue
             now=datetime.now(timezone.utc).isoformat();first_output_at=first_output_at or now;last_output_at=now
             (stdout_parts if channel=="stdout" else stderr_parts).append(chunk)
+            if progress_callback:
+                try:
+                    line=chunk.strip()
+                    payload={"channel":channel,"first_output":first_output_at==now,"snippet":scrub(line)[:400]}
+                    if channel=="stdout":
+                        try:
+                            event=json.loads(line)
+                            if isinstance(event,dict) and event.get("type"):
+                                payload["provider_event_type"]=event.get("type")
+                                item=event.get("item")
+                                if isinstance(item,dict):payload["item_type"]=item.get("type")
+                        except (json.JSONDecodeError,TypeError):pass
+                    progress_callback(payload)
+                except Exception:pass
             if len(ended)==2 and proc.poll() is not None:break
         for thread in threads:thread.join(timeout=1)
         if provider=="codex" and proc.stdin and input_thread:
@@ -354,10 +373,16 @@ def run_agent(agent: AgentSpec, task: str, root: Path, provider: str = "codex", 
     prompt_metrics["actual_provider_tokens"] = actual_usage
     prompt_metrics["actual_usage_source"] = actual_usage.get("source_event") if actual_usage else None
     prompt_metrics["provider_usage_status"] = "reported" if actual_usage else "not_available_from_cli_output"
-    log={"agent_id":agent.id,"task_id":task_id,"command":display_command,"start_time":started_at,"first_output_time":first_output_at,
-         "last_output_time":last_output_at,"exit_code":proc.returncode,"timeout":timed_out,"process_state":process_state,"process_tree_termination":tree_termination,
+    log={"agent_id":agent.id,"task_id":task_id,"process_id":proc.pid,"command":display_command,"working_directory":str(root),
+         "sandbox":"workspace-write" if writable else "read-only","codex_windows_sandbox":codex_windows_sandbox,
+         "start_time":started_at,"first_output_time":first_output_at,
+         "last_output_time":last_output_at,"end_time":datetime.now(timezone.utc).isoformat(),
+         "exit_code":proc.returncode,"timeout":timed_out,"process_state":process_state,"process_tree_termination":tree_termination,
          "error_output":scrub(stderr),"cancellation_status":"cancelled" if cancelled else "not_requested","duration_seconds":round(time.time()-started,2),
          "token_usage":prompt_metrics}
+    if process_callback:
+        try:process_callback({"pid":proc.pid,"state":process_state,"exit_code":proc.returncode})
+        except Exception:pass
     if validated_images:
         log["image_evidence"] = [{"path":str(path.relative_to(root)).replace("\\", "/"), "sha256":hashlib.sha256(path.read_bytes()).hexdigest(), "size_bytes":path.stat().st_size} for path in validated_images]
     if input_write_error:log["input_write_error"]=scrub(input_write_error)

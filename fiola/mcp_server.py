@@ -67,6 +67,12 @@ TOOLS = [
  {"name":"agent_get","description":"Read one specialist role's instructions.","inputSchema":{"type":"object","properties":{"agent_id":{"type":"string"}},"required":["agent_id"],"additionalProperties":False}},
  {"name":"agent_delegate","description":"Run one real installed coding-agent CLI in read-only/plan mode and save its result.","inputSchema":{"type":"object","properties":{"agent_id":{"type":"string"},"task":{"type":"string","minLength":1},"provider":{"type":"string","enum":["codex","claude","antigravity"]},"timeout":{"type":"integer","minimum":30,"maximum":1800}},"required":["agent_id","task","provider"],"additionalProperties":False}},
  {"name":"team_run","description":"Run Fiola's official agent orchestration from the current workspace. Use one writer at a time. For frontend-only/backend-only/admin-only writes, provide explicit write_paths; changes outside them are never promoted to the project. Optionally pass a completed reference_analysis_id so its evidence reaches the agent task.","inputSchema":{"type":"object","properties":{"task":{"type":"string","minLength":1},"mode":{"type":"string","enum":["new","research","audit","redesign","backend","frontend","feature"]},"agent_ids":{"type":"array","minItems":1,"maxItems":13,"items":{"type":"string"}},"provider":{"type":"string","enum":["codex","claude","antigravity"]},"max_parallel":{"type":"integer","minimum":1,"maximum":8},"writable":{"type":"boolean"},"timeout":{"type":"integer","minimum":30,"maximum":1800},"codex_windows_sandbox":{"type":"string","enum":["mxc"]},"write_scope":{"type":"string","enum":["frontend-only","backend-only","admin-only","full"]},"write_paths":{"type":"array","minItems":1,"maxItems":50,"items":{"type":"string","minLength":1}},"reference_analysis_id":{"type":"string","pattern":"^[a-f0-9]{32}$"}},"required":["task"],"additionalProperties":False}},
+ {"name":"long_task_start","description":"Start a durable Fiola project task in a detached worker and immediately return its task ID. The task manages Analysis, Planning, Research, Design, Implementation, Testing, Visual QA, and Final Verification stages. Use only for long work; poll long_task_status/progress and collect partial or final artifacts with long_task_result. Writing is opt-in and restricted writes require explicit write_paths.","inputSchema":{"type":"object","properties":{"request":{"type":"string","minLength":1,"maxLength":30000},"mode":{"type":"string","enum":["new","research","audit","redesign","backend","frontend","feature"]},"implementation_agent_id":{"type":"string"},"provider":{"type":"string","enum":["codex","claude","antigravity"]},"writable":{"type":"boolean"},"write_scope":{"type":"string","enum":["frontend-only","backend-only","admin-only","full"]},"write_paths":{"type":"array","minItems":1,"maxItems":50,"items":{"type":"string","minLength":1}},"timeout":{"type":"integer","minimum":30,"maximum":1800},"codex_windows_sandbox":{"type":"string","enum":["mxc"]},"visual_url":{"type":"string","maxLength":2000}},"required":["request"],"additionalProperties":False}},
+ {"name":"long_task_status","description":"Read the persisted status, current stage, heartbeat, managed process IDs, and stage outcomes for a Fiola long task.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string","pattern":"^ft-[a-f0-9]{32}$"}},"required":["task_id"],"additionalProperties":False}},
+ {"name":"long_task_progress","description":"Read structured progress events for a Fiola long task. Pass after_seq from the last response to continue after reconnecting.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string","pattern":"^ft-[a-f0-9]{32}$"},"after_seq":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":500}},"required":["task_id"],"additionalProperties":False}},
+ {"name":"long_task_result","description":"Retrieve completed and partial stage results, error details, and artifact directory from a Fiola long task.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string","pattern":"^ft-[a-f0-9]{32}$"}},"required":["task_id"],"additionalProperties":False}},
+ {"name":"long_task_resume","description":"Safely resume an interrupted Fiola task from its first incomplete stage. It refuses to start a duplicate worker while the recorded worker or agent process is alive.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string","pattern":"^ft-[a-f0-9]{32}$"}},"required":["task_id"],"additionalProperties":False}},
+ {"name":"long_task_cancel","description":"Request cooperative cancellation of a Fiola long task. The worker terminates its currently managed agent process tree and preserves completed/partial stage artifacts.","inputSchema":{"type":"object","properties":{"task_id":{"type":"string","pattern":"^ft-[a-f0-9]{32}$"}},"required":["task_id"],"additionalProperties":False}},
  {"name":"agent_collect_results","description":"Read the saved result artifacts from a prior Fiola managed team run.","inputSchema":{"type":"object","properties":{"run_id":{"type":"string"}},"required":["run_id"],"additionalProperties":False}},
  {"name":"skill_catalog","description":"Discover local skill metadata, hashes, resources and compatibility without loading instruction bodies into the response.","inputSchema":{"type":"object","properties":{},"additionalProperties":False}},
  {"name":"skill_resource_read","description":"Load one explicitly requested supporting resource from a local skill. Bounded read only; script files are returned for inspection and never executed.","inputSchema":{"type":"object","properties":{"skill_id":{"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,99}$"},"resource_path":{"type":"string","minLength":1}},"required":["skill_id","resource_path"],"additionalProperties":False}},
@@ -344,6 +350,40 @@ def call_tool(name: str, args: dict[str, Any] | None = None) -> Any:
         return {"project":project[:limit],"global":global_rows[:limit],"global_memory_enabled":enabled,"scope":"local_only"}
     if name == "fiola_integration_probe":
         return run_integration_probe(root,args,MCP_CLIENT_INFO)
+    if name.startswith("long_task_"):
+        from .long_tasks import manager as long_tasks
+        from .configuration import get_config
+        if name == "long_task_start":
+            config = get_config("project", root)
+            provider = args.get("provider") or config.get("agents", {}).get("provider", "codex")
+            mode = args.get("mode", "new")
+            implementation_agent = args.get("implementation_agent_id")
+            if implementation_agent:
+                implementation_agent = get_agent(implementation_agent).id
+            else:
+                implementation_agent = {"backend": "fiola_backend_architect", "frontend": "fiola_frontend_architect",
+                    "redesign": "fiola_frontend_architect", "new": "fiola_integration_engineer",
+                    "feature": "fiola_integration_engineer", "research": "fiola_backend_architect",
+                    "audit": "fiola_integration_engineer"}[mode]
+            writable = bool(args.get("writable", False))
+            scope = args.get("write_scope")
+            paths = args.get("write_paths")
+            if writable and config.get("permissions", {}).get("mode") == "read_only":
+                raise PermissionError("Fiola is configured read_only; long-task implementation was not started")
+            if paths:
+                from .policy import _safe_relative
+                paths = sorted({_safe_relative(path) for path in paths})
+            options = {"mode": mode, "implementation_agent_id": implementation_agent, "provider": provider,
+                       "writable": writable, "write_scope": scope, "write_paths": paths,
+                       "timeout": max(30, min(int(args.get("timeout", 900)), 1800)),
+                       "codex_windows_sandbox": args.get("codex_windows_sandbox"),
+                       "visual_url": args.get("visual_url")}
+            return long_tasks.start(root, args["request"], options)
+        if name == "long_task_status": return long_tasks.status(root, args["task_id"])
+        if name == "long_task_progress": return long_tasks.progress(root, args["task_id"], args.get("after_seq", 0), args.get("limit", 100))
+        if name == "long_task_result": return long_tasks.result(root, args["task_id"])
+        if name == "long_task_resume": return long_tasks.resume(root, args["task_id"])
+        if name == "long_task_cancel": return long_tasks.cancel(root, args["task_id"])
     if name == "visual_library_search":
         from .visual_library import search as search_visual_library
         return search_visual_library(None,args["query"],category=args.get("category"),filters=args.get("filters"),limit=args.get("limit",3))
@@ -657,7 +697,7 @@ def serve() -> None:
                 negotiated=requested if requested in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[0]
                 result={"protocolVersion":negotiated,"capabilities":{"tools":{"listChanged":False}},
                         "serverInfo":{"name":"fiola-mcp","version":__version__},
-                        "instructions":("Project root is this MCP server's FIOLA_PROJECT_ROOT or working directory. In Codex Desktop use Fiola's project-scoped .codex/config.toml so the MCP server cwd matches the open workspace; never assume the Fiola source tree is the target. Use project_analyze before changes. For references, call reference_image_discover, select relevant workspace-relative paths, call reference_image_handoff, inspect the returned image blocks, then submit per-image findings and priorities with reference_analysis_submit. For orchestration, plan/read with multiple agents only; use one writer. Restricted writes require write_scope plus explicit write_paths and are promoted only from a disposable workspace when every changed path is allowed. Capture responsive metrics separately from image-based visual review; do not claim vision review unless the actual image blocks were inspected.")}
+                        "instructions":("Project root is this MCP server's FIOLA_PROJECT_ROOT or working directory. In Codex Desktop use Fiola's project-scoped .codex/config.toml so the MCP server cwd matches the open workspace; never assume the Fiola source tree is the target. Use project_analyze before changes. For large or long-running project work, call long_task_start; it returns a durable task ID promptly. Continue with long_task_status and long_task_progress, then collect partial/final outputs with long_task_result. After MCP reconnect, use the same task ID; use long_task_resume only when status permits. team_run is synchronous and should be reserved for short work. For references, call reference_image_discover, select relevant workspace-relative paths, call reference_image_handoff, inspect the returned image blocks, then submit per-image findings and priorities with reference_analysis_submit. For orchestration, plan/read with multiple agents only; use one writer. Restricted writes require write_scope plus explicit write_paths and are promoted only from an isolated task workspace when every changed path is allowed. Capture responsive metrics separately from image-based visual review; do not claim vision review unless the actual image files were analyzed by a vision-capable agent.")}
             elif method=="ping": result={}
             elif method=="shutdown":shutdown_requested=True;result={}
             elif shutdown_requested:

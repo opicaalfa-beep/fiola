@@ -26,7 +26,7 @@ visual = ["playwright>=1.50", "Pillow>=10.0"]
 fiola = "fiola.cli:main"
 
 [tool.setuptools]
-packages = ["fiola", "fiola.orchestration"]
+packages = ["fiola", "fiola.orchestration", "fiola.long_tasks"]
 
 [tool.setuptools.package-data]
 fiola = ["data/defaults.json", "data/skills/*/*.md", "data/agents/*.md", "data/claude-agents/*.md", "data/antigravity-agents/*.md", "data/codex-agents/*.toml", "data/design/*.json"]

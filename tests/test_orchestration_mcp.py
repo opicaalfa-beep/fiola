@@ -38,6 +38,7 @@ class MCPTests(unittest.TestCase):
         self.assertIn("skill_catalog",names); self.assertIn("skill_resource_read",names); self.assertIn("skill_select",names)
         self.assertIn("execution_toolkit",names); self.assertIn("quality_assess_result",names)
         self.assertIn("team_run",names); self.assertIn("reference_image_discover",names); self.assertIn("reference_image_handoff",names); self.assertIn("reference_analysis_submit",names)
+        self.assertTrue({"long_task_start","long_task_status","long_task_progress","long_task_result","long_task_resume","long_task_cancel"}<=names)
         result=json.loads(messages[2]["result"]["content"][0]["text"])
         with patch("fiola.mcp_server.Path.cwd",return_value=self.root):state=call_tool("workflow_status",{})
         self.assertEqual(state[0]["id"],result["run_id"])
@@ -534,14 +535,18 @@ class OrchestrationTests(unittest.TestCase):
         from fiola.orchestration.registry import get_agent
         import tempfile,sys
         root=Path(tempfile.mkdtemp())
+        progress=[];process=[]
         with patch("fiola.orchestration.runtime.command_for",return_value=[sys.executable,"-c","import sys;print('ready');print('diagnostic',file=sys.stderr)"]):
-            result=run_agent(get_agent("fiola_independent_reviewer"),"Log test",root,provider="claude",timeout=5,task_id="log-test")
+            result=run_agent(get_agent("fiola_independent_reviewer"),"Log test",root,provider="claude",timeout=5,task_id="log-test",
+                             progress_callback=progress.append,process_callback=process.append)
         log=result["execution_log"]
         self.assertEqual(result["status"],"completed")
         self.assertEqual(log["task_id"],"log-test");self.assertEqual(log["agent_id"],"fiola_independent_reviewer")
         self.assertIsNotNone(log["first_output_time"]);self.assertIsNotNone(log["last_output_time"])
         self.assertEqual(log["exit_code"],0);self.assertEqual(log["process_state"],"exited")
         self.assertIn("diagnostic",log["error_output"]);self.assertFalse(log["timeout"])
+        self.assertEqual(process[0]["state"],"running");self.assertEqual(process[-1]["state"],"exited")
+        self.assertTrue(any(row["channel"]=="stdout" for row in progress))
 
 
 class VisualGuardTests(unittest.TestCase):
