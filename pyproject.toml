@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fiola-studio"
+version = "2.1.2"
+description = "A local-first multi-agent product engineering workbench for AI coding agents"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "Fiola contributors" }]
+dependencies = ["tomli>=2; python_version<'3.11'"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Topic :: Software Development",
+]
+
+[project.optional-dependencies]
+visual = ["playwright>=1.50", "Pillow>=10.0"]
+
+[project.scripts]
+fiola = "fiola.cli:main"
+
+[tool.setuptools]
+packages = ["fiola", "fiola.orchestration"]
+
+[tool.setuptools.package-data]
+fiola = ["data/defaults.json", "data/skills/*/*.md", "data/agents/*.md", "data/claude-agents/*.md", "data/antigravity-agents/*.md", "data/codex-agents/*.toml", "data/design/*.json"]

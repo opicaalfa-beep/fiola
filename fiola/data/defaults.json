@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "project_name": null,
+  "analysis": {
+    "max_files": 20000,
+    "exclude_directories": [".git", ".fiola", ".venv", "venv", "node_modules", "dist", "build", "__pycache__", ".next", "target"]
+  },
+  "context": {
+    "budget_strategy": "dynamic",
+    "context_token_budget": 2400,
+    "agent_context_token_budget": 8000,
+    "max_selected_files": 18,
+    "file_line_warning": 400
+  },
+  "memory": {
+    "backend": "sqlite",
+    "path": ".fiola/memory.sqlite3",
+    "secret_scrubbing": "best_effort",
+    "global_enabled": true
+  },
+  "agents": {"provider":"codex","max_parallel":1},
+  "permissions": {"mode":"plan_approve"},
+  "visual": {"enabled":false,"allow_remote":false},
+  "workflows": {"automation":"assisted"},
+  "runs_directory": ".fiola/runs",
+  "reports_directory": ".fiola/reports"
+}

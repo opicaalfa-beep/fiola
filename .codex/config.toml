@@ -1,0 +1,5 @@
+
+
+[mcp_servers.fiola]
+command = "C:\\Python315\\python.exe"
+args = ["-m", "fiola.cli", "mcp-serve"]
